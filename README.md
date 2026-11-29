@@ -97,3 +97,6 @@ The same five query examples are in `analytics.sql`. On the main **Overview** da
 - The sensor form inserts a log row; the page classifies it for display. The provided DA2 trigger logic is not silently copied into this focused DA3 schema. If you want database-side automated compliance alerts, port and test the trigger against the full DA2 schema in YSQL, then demonstrate it separately.
 - The current threshold assessment uses the first associated cargo profile for the display row. For shipments containing mixed cargo with different limits, implement per-cargo threshold evaluation before production use.
 - Demo dates and values are synthetic and intended only for coursework.
+
+## Output Drive Link
+  https://drive.google.com/drive/folders/1Hav22I91sc6L2cVzbUtrDBJLZmCy0HH3?usp=sharing
