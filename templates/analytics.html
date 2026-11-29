@@ -1,0 +1,209 @@
+{% extends 'base.html' %}
+{% block heading %}Business analytics{% endblock %}
+{% block content %}
+<div class="page-intro">
+  <p>Choose a business question, run its SQL query on YugabyteDB, and inspect the current database results and generated insight.</p>
+  <span class="status-pill"><i></i> Live YSQL execution</span>
+</div>
+<div class="analytics-layout">
+  <aside class="report-menu">
+    <div class="eyebrow">REPORT LIBRARY</div>
+    {% for key, report in reports.items() %}
+    <button type="button"
+      class="report-link {{ 'selected' if selected==key else '' }}"
+      data-report="{{ key }}"
+      data-title="{{ report[0] }}"
+      data-description="{{ details[key]['description'] }}"
+      data-question="{{ details[key]['business_question'] }}">
+      <span class="report-number">0{{ loop.index }}</span>
+      <span><strong>{{ report[0] }}</strong><small>{{ details[key]['subtitle'] }}</small></span>
+      <b>›</b>
+    </button>
+    {% endfor %}
+  </aside>
+
+  <section class="report-panel" id="analyticsPanel">
+    <div class="report-panel-head">
+      <div>
+        <div class="eyebrow">RUN A QUERY</div>
+        <h2 id="reportTitle">{{ reports[selected][0] }}</h2>
+      </div>
+      <button type="button" id="runAnalysis" class="btn btn-primary"><span>▶</span> Run Analysis</button>
+    </div>
+    <p class="report-description" id="reportDescription">{{ details[selected]['description'] }}</p>
+    <div class="business-question"><strong>Business question</strong><p id="businessQuestion">{{ details[selected]['business_question'] }}</p></div>
+    <div class="run-status" id="runStatus" role="status" aria-live="polite"><span class="status-dot"></span><span id="statusText">Ready. Select a report and click Run Analysis to query YugabyteDB.</span></div>
+
+    <div id="resultSummary" class="result-summary hidden">
+      <article class="result-stat"><span>Rows returned</span><strong id="rowCount">0</strong></article>
+      <article class="result-stat"><span>Query execution</span><strong id="executionTime">—</strong></article>
+      <article class="result-stat"><span>Last executed</span><strong id="executedAt">—</strong></article>
+    </div>
+
+    <div id="resultArea" class="result-area">
+      <div class="run-empty"><div class="run-empty-icon">↗</div><h3>Analytics results will appear here</h3><p>No report has run yet. Select one of the five business analytics reports and click <strong>Run Analysis</strong>. The app will execute its SQL against the connected YugabyteDB database.</p></div>
+    </div>
+
+    <div id="insightBox" class="insight-note hidden"><span>✦</span><div><strong>Business insight from this result</strong><p id="insightText"></p></div></div>
+    <details id="sqlDetails" class="sql-details hidden"><summary>View SQL executed</summary><pre id="sqlText"></pre></details>
+    <p class="analytics-footnote">Insights are computed from the query response. Verify critical cold-chain decisions against the underlying shipment and sensor records.</p>
+  </section>
+</div>
+<script>
+(() => {
+  const reportButtons = [...document.querySelectorAll('[data-report]')];
+  const runButton = document.getElementById('runAnalysis');
+  const panel = document.getElementById('analyticsPanel');
+  let selectedReport = 'risk';
+  let lastRunReport = null;
+
+  const titleEl = document.getElementById('reportTitle');
+  const descriptionEl = document.getElementById('reportDescription');
+  const questionEl = document.getElementById('businessQuestion');
+  const statusText = document.getElementById('statusText');
+  const statusBox = document.getElementById('runStatus');
+  const resultArea = document.getElementById('resultArea');
+  const resultSummary = document.getElementById('resultSummary');
+  const insightBox = document.getElementById('insightBox');
+  const sqlDetails = document.getElementById('sqlDetails');
+
+  const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+  const prettyColumn = name => String(name).replaceAll('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const formatValue = (column, value) => {
+    if (value === null || value === undefined || value === '') return '—';
+    if (typeof value === 'number') {
+      if (['shipment_value', 'average_order_value', 'total_shipment_value', 'cargo_line_value', 'total_amount'].includes(column)) {
+        return '₹' + value.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      }
+      if (['breach_pct'].includes(column)) return value.toFixed(2) + '%';
+      return Number.isInteger(value) ? value.toLocaleString('en-IN') : value.toLocaleString('en-IN', {maximumFractionDigits: 2});
+    }
+    return String(value);
+  };
+
+  function setStatus(message, mode='ready') {
+    statusText.textContent = message;
+    statusBox.classList.remove('is-loading', 'is-error', 'is-success');
+    if (mode === 'loading') statusBox.classList.add('is-loading');
+    if (mode === 'error') statusBox.classList.add('is-error');
+    if (mode === 'success') statusBox.classList.add('is-success');
+  }
+
+  function selectReport(button) {
+    selectedReport = button.dataset.report;
+    reportButtons.forEach(item => item.classList.toggle('selected', item === button));
+    titleEl.textContent = button.dataset.title;
+    descriptionEl.textContent = button.dataset.description;
+    questionEl.textContent = button.dataset.question;
+    if (lastRunReport !== selectedReport) {
+      resultSummary.classList.add('hidden');
+      insightBox.classList.add('hidden');
+      sqlDetails.classList.add('hidden');
+      resultArea.innerHTML = '<div class="run-empty"><div class="run-empty-icon">↗</div><h3>Ready to run this analysis</h3><p>Click <strong>Run Analysis</strong> to execute the selected query and retrieve current results from YugabyteDB.</p></div>';
+      setStatus('Ready. Click Run Analysis to execute this query on the database.');
+    }
+  }
+
+  function showResults(data) {
+    const table = document.createElement('table');
+    const thead = document.createElement('thead');
+    const headerRow = document.createElement('tr');
+    data.columns.forEach(column => {
+      const th = document.createElement('th');
+      th.textContent = prettyColumn(column);
+      headerRow.appendChild(th);
+    });
+    thead.appendChild(headerRow);
+    table.appendChild(thead);
+    const tbody = document.createElement('tbody');
+    if (data.rows.length) {
+      data.rows.forEach(row => {
+        const tr = document.createElement('tr');
+        data.columns.forEach(column => {
+          const td = document.createElement('td');
+          const value = row[column];
+          const text = formatValue(column, value);
+          if (column === 'breach_pct') {
+            const badge = document.createElement('span');
+            badge.className = 'badge ' + ((Number(value) > 0) ? 'breach' : 'normal');
+            badge.textContent = text;
+            td.appendChild(badge);
+          } else if (column === 'delivery_performance') {
+            const badge = document.createElement('span');
+            badge.className = 'badge ' + (value === 'ON TIME' ? 'delivered' : (value === 'LATE' ? 'breach' : 'pending'));
+            badge.textContent = text;
+            td.appendChild(badge);
+          } else {
+            td.textContent = text;
+          }
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+    } else {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = Math.max(data.columns.length, 1);
+      td.className = 'empty';
+      td.textContent = 'The query ran successfully, but no rows matched.';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    resultArea.replaceChildren();
+    const tableCard = document.createElement('div');
+    tableCard.className = 'table-card inner-table';
+    const scroll = document.createElement('div');
+    scroll.className = 'table-scroll';
+    scroll.appendChild(table);
+    tableCard.appendChild(scroll);
+    const heading = document.createElement('div');
+    heading.className = 'result-table-heading';
+    heading.innerHTML = '<div><strong>Query output</strong><span>Fresh data returned by YugabyteDB YSQL</span></div><span class="count">' + data.row_count + ' rows</span>';
+    resultArea.append(heading, tableCard);
+    document.getElementById('rowCount').textContent = data.row_count.toLocaleString('en-IN');
+    document.getElementById('executionTime').textContent = data.execution_ms + ' ms';
+    document.getElementById('executedAt').textContent = new Date(data.executed_at).toLocaleString();
+    document.getElementById('insightText').textContent = data.insight;
+    document.getElementById('sqlText').textContent = data.sql;
+    resultSummary.classList.remove('hidden');
+    insightBox.classList.remove('hidden');
+    sqlDetails.classList.remove('hidden');
+    lastRunReport = selectedReport;
+    setStatus('Query executed successfully on YugabyteDB. Results below were fetched just now.', 'success');
+  }
+
+  async function runAnalysis() {
+    runButton.disabled = true;
+    runButton.innerHTML = '<span class="spinner"></span> Running query…';
+    setStatus('Connecting to YugabyteDB and executing the selected SQL query…', 'loading');
+    resultArea.innerHTML = '<div class="run-empty loading-empty"><div class="spinner spinner-large"></div><h3>Executing query</h3><p>Fetching current results from the database.</p></div>';
+    resultSummary.classList.add('hidden');
+    insightBox.classList.add('hidden');
+    sqlDetails.classList.add('hidden');
+    try {
+      const response = await fetch('{{ url_for("run_analytics") }}', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+        body: JSON.stringify({report: selectedReport})
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Unable to run the report.');
+      showResults(data);
+    } catch (error) {
+      resultArea.innerHTML = '<div class="analytics-error"><strong>Could not execute this report</strong><p></p><small>Check that YugabyteDB is running, the connection settings are correct, and schema.sql has been loaded.</small></div>';
+      resultArea.querySelector('p').textContent = error.message;
+      setStatus('The query did not complete. Review the error below.', 'error');
+    } finally {
+      runButton.disabled = false;
+      runButton.innerHTML = '<span>▶</span> Run Analysis';
+    }
+  }
+
+  reportButtons.forEach(button => button.addEventListener('click', () => selectReport(button)));
+  runButton.addEventListener('click', runAnalysis);
+})();
+</script>
+{% endblock %}

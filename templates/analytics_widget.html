@@ -1,0 +1,89 @@
+<section class="dashboard-analytics" id="dashboardAnalytics">
+  <div class="section-head">
+    <div><div class="eyebrow">LIVE BUSINESS INTELLIGENCE</div><h2>Run business analytics</h2></div>
+    <span class="muted">Queries execute only when you click Run</span>
+  </div>
+  <div class="dashboard-query-card">
+    <div class="dashboard-query-controls">
+      <label for="dashboardReportSelect">Choose a business question</label>
+      <select id="dashboardReportSelect">
+        {% for key, report in reports.items() %}
+        <option value="{{ key }}">{{ report[0] }}</option>
+        {% endfor %}
+      </select>
+      <button type="button" class="btn btn-primary" id="dashboardRunAnalysis"><span>▶</span> Run Analysis</button>
+    </div>
+    <div class="dashboard-question"><strong id="dashboardQuestionTitle">{{ analytics_details['risk']['business_question'] }}</strong><p id="dashboardQuestionDescription">{{ analytics_details['risk']['description'] }}</p></div>
+    <div class="run-status" id="dashboardRunStatus" role="status" aria-live="polite"><span class="status-dot"></span><span id="dashboardStatusText">Ready. Select a report and run it to retrieve live results from YugabyteDB.</span></div>
+    <div id="dashboardAnalyticsResults">
+      <div class="run-empty run-empty-compact"><div class="run-empty-icon">↗</div><h3>Your findings will appear here</h3><p>Select a business question and click <strong>Run Analysis</strong>. The app will execute the SQL query against the database and calculate a business takeaway from the returned data.</p></div>
+    </div>
+    <div class="dashboard-result-footer"><a href="{{ url_for('analytics_page') }}" class="text-link">Open full analytics workspace →</a><span id="dashboardExecutionMeta"></span></div>
+  </div>
+</section>
+<script>
+(() => {
+  const select = document.getElementById('dashboardReportSelect');
+  const run = document.getElementById('dashboardRunAnalysis');
+  const status = document.getElementById('dashboardRunStatus');
+  const statusText = document.getElementById('dashboardStatusText');
+  const results = document.getElementById('dashboardAnalyticsResults');
+  const meta = document.getElementById('dashboardExecutionMeta');
+  const questionTitle = document.getElementById('dashboardQuestionTitle');
+  const questionDescription = document.getElementById('dashboardQuestionDescription');
+  const reports = {{ analytics_details|tojson }};
+
+  function setStatus(text, mode='ready') {
+    statusText.textContent = text;
+    status.classList.remove('is-loading', 'is-error', 'is-success');
+    if (mode !== 'ready') status.classList.add('is-' + mode);
+  }
+  function updateQuestion() {
+    const detail = reports[select.value];
+    questionTitle.textContent = detail.business_question;
+    questionDescription.textContent = detail.description;
+  }
+  function valueText(column, value) {
+    if (value === null || value === undefined || value === '') return '—';
+    if (typeof value === 'number') {
+      if (['shipment_value','average_order_value','total_shipment_value','cargo_line_value','total_amount'].includes(column)) return '₹' + value.toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});
+      if (column === 'breach_pct') return value.toFixed(2) + '%';
+      return Number.isInteger(value) ? value.toLocaleString('en-IN') : value.toLocaleString('en-IN',{maximumFractionDigits:2});
+    }
+    return String(value);
+  }
+  function render(data) {
+    const fragment = document.createDocumentFragment();
+    const summary = document.createElement('div'); summary.className = 'dashboard-results-summary';
+    const insight = document.createElement('div'); insight.className = 'insight-note dashboard-insight';
+    const marker = document.createElement('span'); marker.textContent = '✦'; insight.appendChild(marker);
+    const insightBody = document.createElement('div');
+    const insightTitle = document.createElement('strong'); insightTitle.textContent = 'Business insight from this result';
+    const insightText = document.createElement('p'); insightText.textContent = data.insight;
+    insightBody.append(insightTitle, insightText); insight.appendChild(insightBody);
+    const statData = [['Rows returned',data.row_count],['Query time',data.execution_ms + ' ms'],['Executed at',new Date(data.executed_at).toLocaleString()]];
+    statData.forEach(([label,value]) => { const card=document.createElement('div');card.className='result-stat';const l=document.createElement('span');l.textContent=label;const v=document.createElement('strong');v.textContent=value;card.append(l,v);summary.appendChild(card); });
+    fragment.append(summary);
+    const heading = document.createElement('div'); heading.className='result-table-heading';
+    const left=document.createElement('div');const strong=document.createElement('strong');strong.textContent='Query output — '+data.title;const small=document.createElement('span');small.textContent='Fresh result fetched from YugabyteDB YSQL';left.append(strong,small);heading.appendChild(left);fragment.appendChild(heading);
+    const card=document.createElement('div');card.className='table-card';const scroll=document.createElement('div');scroll.className='table-scroll';const table=document.createElement('table');
+    const thead=document.createElement('thead');const hr=document.createElement('tr');
+    data.columns.forEach(col=>{const th=document.createElement('th');th.textContent=col.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());hr.appendChild(th)});thead.appendChild(hr);table.appendChild(thead);
+    const tbody=document.createElement('tbody');
+    if(data.rows.length){data.rows.forEach(row=>{const tr=document.createElement('tr');data.columns.forEach(col=>{const td=document.createElement('td');const val=row[col];const text=valueText(col,val);if(col==='breach_pct'||col==='delivery_performance'){const b=document.createElement('span');b.className='badge '+(col==='breach_pct'?(Number(val)>0?'breach':'normal'):(val==='ON TIME'?'delivered':(val==='LATE'?'breach':'pending')));b.textContent=text;td.appendChild(b)}else td.textContent=text;tr.appendChild(td)});tbody.appendChild(tr)})}
+    else {const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=Math.max(data.columns.length,1);td.className='empty';td.textContent='The query ran successfully, but returned no rows.';tr.appendChild(td);tbody.appendChild(tr)}
+    table.appendChild(tbody);scroll.appendChild(table);card.appendChild(scroll);fragment.append(card,insight);
+    const sqlDetails=document.createElement('details');sqlDetails.className='sql-details';const summaryLabel=document.createElement('summary');summaryLabel.textContent='View SQL executed';const pre=document.createElement('pre');pre.textContent=data.sql;sqlDetails.append(summaryLabel,pre);fragment.appendChild(sqlDetails);
+    results.replaceChildren(fragment);meta.textContent='Query completed in '+data.execution_ms+' ms';
+  }
+  select.addEventListener('change',()=>{updateQuestion();meta.textContent='';});
+  run.addEventListener('click',async()=>{
+    run.disabled=true;run.innerHTML='<span class="spinner"></span> Running query…';setStatus('Connecting to YugabyteDB and executing SQL…','loading');meta.textContent='';
+    results.innerHTML='<div class="run-empty run-empty-compact"><div class="spinner spinner-large"></div><h3>Executing query</h3><p>Fetching current results from the database.</p></div>';
+    try{const response=await fetch('{{ url_for("run_analytics") }}',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({report:select.value})});const data=await response.json();if(!response.ok)throw new Error(data.error||'Query failed');render(data);setStatus('Query executed successfully. Findings below are based on the returned database rows.','success')}
+    catch(error){const box=document.createElement('div');box.className='analytics-error';const strong=document.createElement('strong');strong.textContent='Could not execute this analysis';const p=document.createElement('p');p.textContent=error.message;const small=document.createElement('small');small.textContent='Check the YugabyteDB connection settings and confirm schema.sql has been run.';box.append(strong,p,small);results.replaceChildren(box);setStatus('Query did not complete. Review the error below.','error')}
+    finally{run.disabled=false;run.innerHTML='<span>▶</span> Run Analysis'}
+  });
+  updateQuestion();
+})();
+</script>

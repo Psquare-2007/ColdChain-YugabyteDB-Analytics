@@ -1,0 +1,12 @@
+@"
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.vscode/
+.DS_Store
+"@ | Set-Content .gitignoreOUTPUT/*.mp4
